@@ -1,0 +1,5 @@
+python-telegram-bot==22.8
+cryptography==50.0.2
+argon2-cffi==25.1.0
+python-dotenv==1.0.1
+pytest==8.3.5
