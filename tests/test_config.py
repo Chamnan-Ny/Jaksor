@@ -60,3 +60,22 @@ def test_empty_user_id():
 
     with pytest.raises(ValueError):
         load_config(env)
+
+def test_whitespace_bot_token():
+    env = {
+        "TELEGRAM_BOT_TOKEN": "   ",
+        "ALLOWED_USER_IDS": "123456789",
+    }
+
+    with pytest.raises(ValueError):
+        load_config(env)
+
+
+def test_placeholder_bot_token():
+    env = {
+        "TELEGRAM_BOT_TOKEN": "your_bot_token_here",
+        "ALLOWED_USER_IDS": "123456789",
+    }
+
+    with pytest.raises(ValueError):
+        load_config(env)
