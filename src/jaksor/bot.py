@@ -11,7 +11,7 @@ from telegram.ext import MessageHandler, filters
 
 from .utils.cleanup import create_temp_file, delete_temp_file
 
-from telegram import Update, FSInputFile
+from telegram import Update
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -137,10 +137,11 @@ async def receive_password(
 
     if not user or not message or not chat:
         return
+    logger.info("Password handler triggered for user %s", user.id)
 
     config: Config = context.application.bot_data["config"]
 
-    if not config.is_authorized(user.id):
+    if user.id not in config.allowed_user_ids:
         await message.reply_text("You are not authorized to use this bot.")
         return
 
@@ -172,14 +173,13 @@ async def receive_password(
         # Send the encrypted file back to the user.
         safe_filename = Path(original_filename or "uploaded_file").name
 
-        await context.bot.send_document(
-            chat_id=chat.id,
-            document=FSInputFile(
-                output_path,
-                filename=f"{safe_filename}.enc"
-            ),
-            caption="Your file has been encrypted successfully."
-        )
+        with open(output_path, "rb") as encrypted_file:
+            await context.bot.send_document(
+                chat_id=chat.id,
+                document=encrypted_file,
+                filename=f"{safe_filename}.enc",
+                caption="Your file has been encrypted successfully."
+            )
 
     except Exception:
         logger.exception("File encryption or delivery failed.")
