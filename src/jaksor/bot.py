@@ -6,12 +6,12 @@ Initializes the Telegram bot and handles the /start command.
 """
 
 import logging
-
+from pathlib import Path
 from telegram.ext import MessageHandler, filters
 
 from .utils.cleanup import create_temp_file, delete_temp_file
 
-from telegram import Update
+from telegram import Update, FSInputFile
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -19,7 +19,7 @@ from telegram.ext import (
 )
 
 from .config import Config, load_config
-
+from .crypto.file_io import encrypt_file
 
 # Configure logging
 logging.basicConfig(
@@ -102,11 +102,16 @@ async def receive_document(
             custom_path=temp_path
         )
 
+        # Remember the uploaded file for this user's encryption session.
+        context.user_data["pending_file"] = str(temp_path)
+        context.user_data["original_filename"] = document.file_name or "uploaded_file"
+
         logger.info("Document received from authorized user %s", user.id)
 
         await message.reply_text(
-            "File received successfully! 📁\n"
-            "It has been saved temporarily."
+            "File received successfully! 📁\n\n"
+            "Please send your master password to encrypt this file.\n\n"
+            "Warning: Sending passwords through Telegram chat is not secure."
         )
 
     except Exception:
@@ -119,6 +124,79 @@ async def receive_document(
             "Sorry, something went wrong while receiving your file."
         )
 
+
+async def receive_password(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Encrypt the pending upload using the user's master password."""
+
+    user = update.effective_user
+    message = update.effective_message
+    chat = update.effective_chat
+
+    if not user or not message or not chat:
+        return
+
+    config: Config = context.application.bot_data["config"]
+
+    if not config.is_authorized(user.id):
+        await message.reply_text("You are not authorized to use this bot.")
+        return
+
+    pending_file = context.user_data.get("pending_file")
+    original_filename = context.user_data.get("original_filename")
+
+    if not pending_file:
+        await message.reply_text("Please upload a file first.")
+        return
+
+    password = message.text
+    if not password:
+        return
+
+    # Best-effort deletion of the password message.
+    try:
+        await message.delete()
+    except Exception:
+        logger.warning("Could not delete the password message.")
+
+    output_path = None
+
+    try:
+        output_path = create_temp_file(".enc")
+
+        # Encrypt the uploaded file.
+        encrypt_file(pending_file, output_path, password)
+
+        # Send the encrypted file back to the user.
+        safe_filename = Path(original_filename or "uploaded_file").name
+
+        await context.bot.send_document(
+            chat_id=chat.id,
+            document=FSInputFile(
+                output_path,
+                filename=f"{safe_filename}.enc"
+            ),
+            caption="Your file has been encrypted successfully."
+        )
+
+    except Exception:
+        logger.exception("File encryption or delivery failed.")
+        await context.bot.send_message(
+            chat_id=chat.id,
+            text="Sorry, encryption failed. Please try uploading the file again."
+        )
+
+    finally:
+        # Remove temporary files and clear this user's session.
+        delete_temp_file(Path(pending_file))
+
+        if output_path:
+            delete_temp_file(output_path)
+
+        context.user_data.pop("pending_file", None)
+        context.user_data.pop("original_filename", None)
 
 
 def main() -> None:
@@ -142,11 +220,11 @@ def main() -> None:
 
     # Register the /start command.
     application.add_handler(
-        CommandHandler("start", start)
-    )
+        CommandHandler("start", start))
     application.add_handler(
-    MessageHandler(filters.Document.ALL, receive_document)
-    )
+        MessageHandler(filters.Document.ALL, receive_document))
+    application.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, receive_password))
 
     logger.info("Jaksor Telegram bot is starting...")
 
