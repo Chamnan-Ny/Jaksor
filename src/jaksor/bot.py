@@ -19,7 +19,7 @@ from telegram.ext import (
 )
 
 from .config import Config, load_config
-from .crypto.file_io import encrypt_file
+from .crypto.file_io import encrypt_file, decrypt_file
 
 # Configure logging
 logging.basicConfig(
@@ -58,7 +58,36 @@ async def start(
     )
 
 
+async def decrypt_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """Start a file decryption session."""
 
+    user = update.effective_user
+    message = update.effective_message
+
+    if user is None or message is None:
+        return
+
+    config: Config = context.application.bot_data["config"]
+
+    if user.id not in config.allowed_user_ids:
+        await message.reply_text(
+            "Sorry, you are not authorized to use Jaksor."
+        )
+        return
+
+    # Clear any previous encryption or decryption session.
+    context.user_data.pop("pending_file", None)
+    context.user_data.pop("original_filename", None)
+    context.user_data.pop("operation", None)
+    context.user_data["operation"] = "decrypt"
+
+    await message.reply_text(
+        "Decryption mode activated.\n\n"
+        "Please upload the encrypted .enc file you want to decrypt."
+    )
 
 
 async def receive_document(
@@ -84,6 +113,14 @@ async def receive_document(
         return
 
     document = message.document
+    operation = context.user_data.get("operation", "encrypt")
+
+    if operation == "decrypt":
+        if not document.file_name or not document.file_name.lower().endswith(".enc"):
+            await message.reply_text(
+                "Please upload a valid encrypted .enc file."
+            )
+            return
 
     # Reject files larger than our configured limit.
     if document.file_size is not None and document.file_size > MAX_FILE_SIZE:
@@ -102,17 +139,25 @@ async def receive_document(
             custom_path=temp_path
         )
 
-        # Remember the uploaded file for this user's encryption session.
+        # Remember the uploaded file and selected operation.
         context.user_data["pending_file"] = str(temp_path)
         context.user_data["original_filename"] = document.file_name or "uploaded_file"
+        context.user_data["operation"] = operation
 
         logger.info("Document received from authorized user %s", user.id)
 
-        await message.reply_text(
-            "File received successfully! 📁\n\n"
-            "Please send your master password to encrypt this file.\n\n"
-            "Warning: Sending passwords through Telegram chat is not secure."
-        )
+        if operation == "decrypt":
+            await message.reply_text(
+                "Encrypted file received successfully!\n\n"
+                "Please send your master password to decrypt this file.\n\n"
+                "Warning: Sending passwords through Telegram chat is not secure."
+            )
+        else:
+            await message.reply_text(
+                "File received successfully!\n\n"
+                "Please send your master password to encrypt this file.\n\n"
+                "Warning: Sending passwords through Telegram chat is not secure."
+            )
 
     except Exception:
         logger.exception("Failed to receive document.")
@@ -162,23 +207,33 @@ async def receive_password(
     except Exception:
         logger.warning("Could not delete the password message.")
 
+    operation = context.user_data.get("operation", "encrypt")
     output_path = None
 
     try:
-        output_path = create_temp_file(".enc")
-
-        # Encrypt the uploaded file.
-        encrypt_file(pending_file, output_path, password)
+        if operation == "decrypt":
+            output_path = create_temp_file(".decrypted")
+            decrypt_file(pending_file, output_path, password)
+        else:
+            output_path = create_temp_file(".enc")
+            encrypt_file(pending_file, output_path, password)
 
         # Send the encrypted file back to the user.
         safe_filename = Path(original_filename or "uploaded_file").name
 
-        with open(output_path, "rb") as encrypted_file:
+        if operation == "decrypt":
+            output_filename = safe_filename.removesuffix(".enc")
+            caption = "Your file has been decrypted successfully."
+        else:
+            output_filename = f"{safe_filename}.enc"
+            caption = "Your file has been encrypted successfully."
+
+        with open(output_path, "rb") as output_file:
             await context.bot.send_document(
                 chat_id=chat.id,
-                document=encrypted_file,
-                filename=f"{safe_filename}.enc",
-                caption="Your file has been encrypted successfully."
+                document=output_file,
+                filename=output_filename,
+                caption=caption
             )
 
     except Exception:
@@ -221,6 +276,8 @@ def main() -> None:
     # Register the /start command.
     application.add_handler(
         CommandHandler("start", start))
+    application.add_handler(
+        CommandHandler("decrypt", decrypt_command))
     application.add_handler(
         MessageHandler(filters.Document.ALL, receive_document))
     application.add_handler(
