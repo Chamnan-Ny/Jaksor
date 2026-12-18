@@ -1,31 +1,33 @@
-
 """
 Jaksor - Telegram Bot
 
-Initializes the Telegram bot and handles the /start command.
+Handles user authorization, file uploads,
+encryption, decryption, and help commands.
 """
 
 import logging
 from pathlib import Path
-from telegram.ext import MessageHandler, filters
-
-from .utils.cleanup import create_temp_file, delete_temp_file
 
 from telegram import Update
 from telegram.ext import (
     Application,
     CommandHandler,
     ContextTypes,
+    MessageHandler,
+    filters,
 )
 
+from .utils.cleanup import create_temp_file, delete_temp_file
 from .config import Config, load_config
 from .crypto.file_io import encrypt_file, decrypt_file
+
 
 # Configure logging
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
+
 MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB
 logger = logging.getLogger(__name__)
 
@@ -44,7 +46,6 @@ async def start(
 
     config: Config = context.application.bot_data["config"]
 
-    # Check whether the user is authorized.
     if user.id not in config.allowed_user_ids:
         await message.reply_text(
             "Sorry, you are not authorized to use Jaksor."
@@ -54,8 +55,63 @@ async def start(
 
     await message.reply_text(
         "Welcome to Jaksor! 🔐\n\n"
-        "Your file encryption assistant is ready."
+        "Your file encryption assistant is ready.\n\n"
+        "Use /help to see available commands and instructions."
     )
+
+
+async def help_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """Display instructions for using Jaksor."""
+
+    user = update.effective_user
+    message = update.effective_message
+
+    if user is None or message is None:
+        return
+
+    config: Config = context.application.bot_data["config"]
+
+    if user.id not in config.allowed_user_ids:
+        await message.reply_text(
+            "Sorry, you are not authorized to use Jaksor."
+        )
+        return
+
+    help_text = (
+        "🔐 JAKSOR - FILE ENCRYPTION BOT\n\n"
+
+        "Welcome! Jaksor helps you encrypt and decrypt "
+        "files using modern cryptographic techniques.\n\n"
+
+        "📌 AVAILABLE COMMANDS\n"
+        "/start - Start the bot\n"
+        "/help - Display this help message\n"
+        "/decrypt - Activate decryption mode\n\n"
+
+        "🔒 HOW TO ENCRYPT A FILE\n"
+        "1. Upload your file to the bot.\n"
+        "2. Send your master password when prompted.\n"
+        "3. Receive your encrypted .enc file.\n\n"
+
+        "🔓 HOW TO DECRYPT A FILE\n"
+        "1. Send /decrypt.\n"
+        "2. Upload your encrypted .enc file.\n"
+        "3. Send the correct master password.\n"
+        "4. Receive your original file.\n\n"
+
+        "⚠️ IMPORTANT NOTES\n"
+        "• Maximum file size: 20 MB.\n"
+        "• Only authorized users can use this bot.\n"
+        "• Keep your master password safe.\n"
+        "• Telegram bot chats are not end-to-end encrypted.\n\n"
+
+        "🛡 Security powered by Argon2id and AES-256-GCM."
+    )
+
+    await message.reply_text(help_text)
 
 
 async def decrypt_command(
@@ -82,6 +138,7 @@ async def decrypt_command(
     context.user_data.pop("pending_file", None)
     context.user_data.pop("original_filename", None)
     context.user_data.pop("operation", None)
+
     context.user_data["operation"] = "decrypt"
 
     await message.reply_text(
@@ -116,14 +173,20 @@ async def receive_document(
     operation = context.user_data.get("operation", "encrypt")
 
     if operation == "decrypt":
-        if not document.file_name or not document.file_name.lower().endswith(".enc"):
+        if (
+            not document.file_name
+            or not document.file_name.lower().endswith(".enc")
+        ):
             await message.reply_text(
                 "Please upload a valid encrypted .enc file."
             )
             return
 
     # Reject files larger than our configured limit.
-    if document.file_size is not None and document.file_size > MAX_FILE_SIZE:
+    if (
+        document.file_size is not None
+        and document.file_size > MAX_FILE_SIZE
+    ):
         await message.reply_text(
             "File is too large. The maximum size is 20 MB."
         )
@@ -141,10 +204,15 @@ async def receive_document(
 
         # Remember the uploaded file and selected operation.
         context.user_data["pending_file"] = str(temp_path)
-        context.user_data["original_filename"] = document.file_name or "uploaded_file"
+        context.user_data["original_filename"] = (
+            document.file_name or "uploaded_file"
+        )
         context.user_data["operation"] = operation
 
-        logger.info("Document received from authorized user %s", user.id)
+        logger.info(
+            "Document received from authorized user %s",
+            user.id,
+        )
 
         if operation == "decrypt":
             await message.reply_text(
@@ -172,9 +240,9 @@ async def receive_document(
 
 async def receive_password(
     update: Update,
-    context: ContextTypes.DEFAULT_TYPE
+    context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
-    """Encrypt the pending upload using the user's master password."""
+    """Encrypt or decrypt the pending upload using the user's password."""
 
     user = update.effective_user
     message = update.effective_message
@@ -182,12 +250,15 @@ async def receive_password(
 
     if not user or not message or not chat:
         return
+
     logger.info("Password handler triggered for user %s", user.id)
 
     config: Config = context.application.bot_data["config"]
 
     if user.id not in config.allowed_user_ids:
-        await message.reply_text("You are not authorized to use this bot.")
+        await message.reply_text(
+            "You are not authorized to use this bot."
+        )
         return
 
     pending_file = context.user_data.get("pending_file")
@@ -198,6 +269,7 @@ async def receive_password(
         return
 
     password = message.text
+
     if not password:
         return
 
@@ -210,6 +282,7 @@ async def receive_password(
     operation = context.user_data.get("operation", "encrypt")
     output_path = None
 
+
     try:
         if operation == "decrypt":
             output_path = create_temp_file(".decrypted")
@@ -218,8 +291,9 @@ async def receive_password(
             output_path = create_temp_file(".enc")
             encrypt_file(pending_file, output_path, password)
 
-        # Send the encrypted file back to the user.
-        safe_filename = Path(original_filename or "uploaded_file").name
+        safe_filename = Path(
+            original_filename or "uploaded_file"
+        ).name
 
         if operation == "decrypt":
             output_filename = safe_filename.removesuffix(".enc")
@@ -233,14 +307,18 @@ async def receive_password(
                 chat_id=chat.id,
                 document=output_file,
                 filename=output_filename,
-                caption=caption
+                caption=caption,
             )
 
     except Exception:
         logger.exception("File encryption or delivery failed.")
+
         await context.bot.send_message(
             chat_id=chat.id,
-            text="Sorry, encryption failed. Please try uploading the file again."
+            text=(
+                "Sorry, encryption or decryption failed. "
+                "Please check your password and try again."
+            ),
         )
 
     finally:
@@ -252,6 +330,7 @@ async def receive_password(
 
         context.user_data.pop("pending_file", None)
         context.user_data.pop("original_filename", None)
+        context.user_data.pop("operation", None)
 
 
 def main() -> None:
@@ -273,15 +352,30 @@ def main() -> None:
     # Make configuration available to handlers.
     application.bot_data["config"] = config
 
-    # Register the /start command.
+    # Register bot commands.
     application.add_handler(
-        CommandHandler("start", start))
+        CommandHandler("start", start)
+    )
     application.add_handler(
-        CommandHandler("decrypt", decrypt_command))
+        CommandHandler("help", help_command)
+    )
     application.add_handler(
-        MessageHandler(filters.Document.ALL, receive_document))
+        CommandHandler("decrypt", decrypt_command)
+    )
+
+    # Register document and text handlers.
     application.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, receive_password))
+        MessageHandler(
+            filters.Document.ALL,
+            receive_document,
+        )
+    )
+    application.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            receive_password,
+        )
+    )
 
     logger.info("Jaksor Telegram bot is starting...")
 
@@ -291,4 +385,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
